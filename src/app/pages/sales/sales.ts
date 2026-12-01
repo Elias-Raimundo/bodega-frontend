@@ -8,6 +8,12 @@ import { ProductsService } from '../../products.service';
 
 const API_URL = 'https://bodega-backend-9c4f.onrender.com';
 
+interface SalePaymentForm {
+  method: string;
+  amount: number;
+  auto?: boolean;
+}
+
 
 @Component({
   selector: 'app-sales',
@@ -51,10 +57,13 @@ export class Sales implements OnInit {
     return this.cart.reduce((acc, p) => acc + p.quantity, 0);
   }
 
-  payments = [
+  // `auto: true` => el monto se completa solo con lo que falta para llegar al total.
+  // Solo un pago puede estar en modo auto a la vez.
+  payments: SalePaymentForm[] = [
     {
       method: 'CASH',
-      amount: 0
+      amount: 0,
+      auto: true
     }
   ];
 
@@ -195,18 +204,11 @@ export class Sales implements OnInit {
       p => p.itemType === 'PRODUCT' && p.productId === product.id
     );
 
+    // Se permite vender sin stock (el stock puede quedar en negativo,
+    // igual que en las mesas).
     if (existing) {
-      if (existing.quantity >= product.stock) {
-        this.toastr.warning(`No hay más stock de "${product.name}"`);
-        return;
-      }
       existing.quantity++;
     } else {
-      if (product.stock <= 0) {
-        this.toastr.warning(`"${product.name}" no tiene stock disponible`);
-        return;
-      }
-
       this.cart.push({
         itemType: 'PRODUCT',
         productId: product.id,
@@ -271,7 +273,10 @@ export class Sales implements OnInit {
       `${API_URL}/sales`,
       {
         items,
-        payments: this.payments,
+        payments: this.payments.map(p => ({
+          method: p.method,
+          amount: Number(p.amount)
+        })),
         discount: Number(this.discount) || 0,
         customerId: this.hasCurrentAccountPayment()
           ? this.selectedCustomerId
@@ -316,7 +321,8 @@ export class Sales implements OnInit {
     this.payments = [
       {
         method: 'CASH',
-        amount: 0
+        amount: 0,
+        auto: true
       }
     ];
 
@@ -327,16 +333,6 @@ export class Sales implements OnInit {
   }
 
   increase(item: any) {
-    if (item.itemType === 'PRODUCT') {
-      if (item.quantity < item.stock) {
-        item.quantity++;
-        this.saveCart();
-      } else {
-        this.toastr.warning(`No hay más stock de "${item.name}"`);
-      }
-      return;
-    }
-
     item.quantity++;
     this.saveCart();
   }
@@ -369,12 +365,39 @@ export class Sales implements OnInit {
   }
 
   addPayment() {
+    // El pago nuevo toma lo que falta; los anteriores quedan con su monto fijo.
+    this.payments.forEach(p => p.auto = false);
     this.payments.push({
       method: 'TRANSFER',
-      amount: 0
+      amount: 0,
+      auto: true
     });
 
     this.saveCart();
+  }
+
+  // El usuario escribió un monto a mano: ese pago deja de autocompletarse.
+  onPaymentAmountChange(payment: SalePaymentForm) {
+    payment.auto = false;
+    this.saveCart();
+  }
+
+  // Botón "Todo": este pago se completa con lo que falta (y se mantiene sincronizado).
+  fillRemaining(payment: SalePaymentForm) {
+    this.payments.forEach(p => p.auto = false);
+    payment.auto = true;
+    this.saveCart();
+  }
+
+  private syncAutoPayment() {
+    const auto = this.payments.find(p => p.auto);
+    if (!auto) return;
+
+    const others = this.payments
+      .filter(p => p !== auto)
+      .reduce((acc, p) => acc + (Number(p.amount) || 0), 0);
+
+    auto.amount = Math.max(this.getTotal() - others, 0);
   }
 
   removePayment(index: number) {
@@ -383,6 +406,11 @@ export class Sales implements OnInit {
     }
 
     this.payments.splice(index, 1);
+
+    // Si queda un solo pago, vuelve a seguir el total automáticamente.
+    if (this.payments.length === 1) {
+      this.payments[0].auto = true;
+    }
 
     if (!this.hasCurrentAccountPayment()) {
       this.selectedCustomerId = null;
@@ -464,6 +492,8 @@ export class Sales implements OnInit {
   }
 
   saveCart() {
+    this.syncAutoPayment();
+
     localStorage.setItem(
       'sales_cart',
       JSON.stringify({
@@ -488,12 +518,24 @@ export class Sales implements OnInit {
       this.payments = data.payments || [
         {
           method: 'CASH',
-          amount: 0
+          amount: 0,
+          auto: true
         }
       ];
 
       this.discount = data.discount || 0;
       this.selectedCustomerId = data.selectedCustomerId || null;
+
+      // Carritos guardados antes de este cambio no tienen `auto`.
+      if (
+        this.payments.length === 1 &&
+        this.payments[0].auto === undefined &&
+        (!Number(this.payments[0].amount) ||
+          Math.abs(Number(this.payments[0].amount) - this.getTotal()) <= 0.01)
+      ) {
+        this.payments[0].auto = true;
+      }
+      this.syncAutoPayment();
     } catch (e) {
       console.error('Error leyendo carrito guardado:', e);
       this.clearCartStorage();

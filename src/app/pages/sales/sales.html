@@ -75,8 +75,8 @@
           <div
             *ngFor="let p of group.value"
             class="product-row"
-            [class.disabled]="p.stock === 0"
-            (click)="p.stock > 0 && addProductToCart(p)"
+            [class.no-stock]="p.stock <= 0"
+            (click)="addProductToCart(p)"
           >
 
             <div class="product-info product-line">
@@ -235,10 +235,22 @@
             type="number"
             min="0"
             [(ngModel)]="payment.amount"
-            (ngModelChange) = "saveCart()"
+            (ngModelChange)="onPaymentAmountChange(payment)"
+            (focus)="$any($event.target).select()"
             placeholder="Monto"
+            [class.auto-amount]="payment.auto"
             [class.input-error]="checkoutAttempted && toNumber(payment.amount) <= 0"
           />
+
+          <button
+            type="button"
+            class="fill-btn"
+            [class.active]="payment.auto"
+            (click)="fillRemaining(payment)"
+            [title]="payments.length === 1 ? 'Paga el total' : 'Completar con lo que falta'"
+          >
+            Todo
+          </button>
 
           <button (click)="removePayment(i)">
             ✕

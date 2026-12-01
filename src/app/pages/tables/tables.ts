@@ -3,6 +3,7 @@ import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ToastrService } from 'ngx-toastr';
+import { Observable, map } from 'rxjs';
 import { PreparedProductsService } from '../../prepared-products.service';
 import { ProductsService } from '../../products.service';
 
@@ -232,13 +233,19 @@ export class Tables implements OnInit {
     this.selectedTable = table;
     this.mobileTableTab = 'items';
 
+    // Si quedaban cambios guardándose de antes, se espera a que terminen
+    // para traer el pedido ya actualizado.
+    this.whenIdle(() => this.fetchOpenedTable(table));
+  }
+
+  private fetchOpenedTable(table: any) {
     this.http.get<any>(
       `${API_URL}/tables/${table.id}/order`,
       { headers: this.getHeaders() }
     ).subscribe({
       next: (res) => {
         this.openingTableId = null;
-        this.selectedOrder = res;
+        this.setOrderFromServer(res);
         this.loadTables();
         this.cdRef.detectChanges();
       },
@@ -261,7 +268,7 @@ export class Tables implements OnInit {
       { headers: this.getHeaders() }
     ).subscribe({
       next: (res) => {
-        this.selectedOrder = res;
+        this.setOrderFromServer(res);
         this.loadTables();
         this.cdRef.detectChanges();
       },
@@ -272,13 +279,113 @@ export class Tables implements OnInit {
     });
   }
 
+  // ─── Carga rápida de consumos ─────────────────────────────────────────
+  // Los cambios se muestran al instante en pantalla y se guardan en el
+  // servidor por detrás, de a uno y en orden (así no se pisan aunque se
+  // toque "+" muchas veces seguidas). Cuando termina la última operación
+  // se toma lo que devolvió el servidor como estado final.
+  private opQueue: Promise<void> = Promise.resolve();
+  pendingOps = 0;
+  private lastServerOrder: any = null;
+  private opFailed = false;
+  private loadTablesTimer: any = null;
+
+  // La copia en pantalla es independiente de la del servidor, así los
+  // cambios instantáneos no alteran el último estado confirmado.
+  private setOrderFromServer(res: any) {
+    this.lastServerOrder = res;
+    this.selectedOrder = res ? structuredClone(res) : res;
+  }
+
+  private itemKey(i: any) {
+    return i.itemType === 'PREPARED'
+      ? `PREPARED-${i.preparedProductId}`
+      : `PRODUCT-${i.productId}`;
+  }
+
+  // Ítem "normal" (no compartido) de ese producto en el pedido dado
+  private findPlainItem(order: any, key: string) {
+    return (order?.items || []).find(
+      (i: any) => !i.linkedGroupId && this.itemKey(i) === key
+    );
+  }
+
+  private enqueueOp(tableId: number, run: () => Observable<any> | null) {
+    this.pendingOps++;
+
+    this.opQueue = this.opQueue.then(() => new Promise<void>(resolve => {
+      const finish = () => {
+        this.pendingOps--;
+        if (this.pendingOps === 0) this.onQueueIdle(tableId);
+        resolve();
+      };
+
+      let req: Observable<any> | null = null;
+      try {
+        req = run();
+      } catch (e) {
+        console.error(e);
+        this.opFailed = true;
+      }
+      if (!req) { finish(); return; }
+
+      req.subscribe({
+        next: (res) => {
+          if (res && Array.isArray(res.items)) {
+            this.lastServerOrder = res;
+          }
+          finish();
+        },
+        error: (err) => {
+          console.error('Error guardando cambio en la mesa:', err);
+          this.opFailed = true;
+          this.toastr.error(this.getErrorMessage(err, 'No se pudo guardar un cambio de la mesa'));
+          finish();
+        }
+      });
+    }));
+  }
+
+  private onQueueIdle(tableId: number) {
+    const sameTable = this.selectedTable?.id === tableId;
+
+    if (this.opFailed) {
+      this.opFailed = false;
+      if (sameTable) this.refreshCurrentOrder();
+    } else if (sameTable && this.lastServerOrder) {
+      this.selectedOrder = structuredClone(this.lastServerOrder);
+      this.cdRef.detectChanges();
+    }
+
+    this.scheduleLoadTables();
+  }
+
+  // Corre la acción cuando ya se guardaron todos los cambios pendientes
+  private whenIdle(fn: () => void) {
+    this.opQueue = this.opQueue.then(() => {
+      try { fn(); } catch (e) { console.error(e); }
+    });
+  }
+
+  private scheduleLoadTables() {
+    clearTimeout(this.loadTablesTimer);
+    this.loadTablesTimer = setTimeout(() => this.loadTables(), 400);
+  }
+
+  private markTableOccupied() {
+    const occupied = (this.selectedOrder?.items || []).length > 0;
+    const t = this.tables.find(x => x.id === this.selectedTable?.id);
+    if (t) t.occupied = occupied;
+    if (this.selectedTable) this.selectedTable.occupied = occupied;
+  }
+
   addProductToTable(product: any) {
     this.addItemToTable({
       itemType: 'PRODUCT',
       productId: product.id,
       preparedProductId: null,
       quantity: 1
-    });
+    }, product);
   }
 
   addPreparedToTable(prepared: any) {
@@ -287,86 +394,133 @@ export class Tables implements OnInit {
       productId: null,
       preparedProductId: prepared.id,
       quantity: 1
-    });
+    }, prepared);
   }
 
-  addItemToTable(item: any) {
-    if (!this.selectedTable) return;
+  addItemToTable(item: any, source?: any) {
+    if (!this.selectedTable || !this.selectedOrder) return;
 
-    this.http.post<any>(
-      `${API_URL}/tables/${this.selectedTable.id}/items`,
-      item,
-      { headers: this.getHeaders() }
-    ).subscribe({
-      next: (res) => {
-        this.selectedOrder = {
-          ...res,
-          items: [...(res.items || [])]
-        };
-        this.loadTables();
-        this.cdRef.detectChanges();
-      },
-      error: (err) => {
-        console.error('Error agregando item:', err);
-        this.toastr.error(this.getErrorMessage(err, 'No se pudo agregar el producto'));
-      }
-    });
+    const tableId = this.selectedTable.id;
+    const key = this.itemKey(item);
+
+    // 1) Al instante en pantalla
+    const existing = this.findPlainItem(this.selectedOrder, key);
+    if (existing) {
+      existing.quantity += item.quantity;
+    } else {
+      this.selectedOrder.items = [
+        ...(this.selectedOrder.items || []),
+        {
+          id: null,
+          itemType: item.itemType,
+          productId: item.productId,
+          preparedProductId: item.preparedProductId,
+          productName: source?.name || '',
+          price: Number(source?.price) || 0,
+          quantity: item.quantity,
+          linkedGroupId: null
+        }
+      ];
+    }
+    this.markTableOccupied();
+    this.cdRef.detectChanges();
+
+    // 2) Se guarda por detrás (el servidor suma al ítem existente)
+    this.enqueueOp(tableId, () =>
+      this.http.post<any>(
+        `${API_URL}/tables/${tableId}/items`,
+        item,
+        { headers: this.getHeaders() }
+      )
+    );
   }
 
   increaseItem(item: any) {
-    // Ya no bloqueamos por falta de stock: el backend permite vender
-    // aunque el stock quede en cero o negativo (el cliente no siempre
-    // carga el stock correctamente).
-    this.updateItemQuantity(
-      item,
-      item.quantity + 1
-    );
+    // No se bloquea por falta de stock: el backend permite vender
+    // aunque el stock quede en cero o negativo.
+    if (item.linkedGroupId) return;
+
+    this.addItemToTable({
+      itemType: item.itemType,
+      productId: item.itemType === 'PRODUCT' ? item.productId : null,
+      preparedProductId: item.itemType === 'PREPARED' ? item.preparedProductId : null,
+      quantity: 1
+    }, { name: item.productName, price: item.price });
   }
 
   decreaseItem(item: any) {
-    this.updateItemQuantity(
-      item,
-      item.quantity - 1
-    );
-  }
+    if (!this.selectedTable || item.linkedGroupId) return;
 
-  updateItemQuantity(item: any, quantity: number) {
-    this.http.put<any>(
-      `${API_URL}/tables/items/${item.id}/quantity?quantity=${quantity}`,
-      {},
-      { headers: this.getHeaders() }
-    ).subscribe({
-      next: (res) => {
-        this.selectedOrder = {
-          ...res,
-          items: [...(res.items || [])]
-        };
-        this.loadTables();
-        this.cdRef.detectChanges();
-      },
-      error: (err) => {
-        console.error('Error actualizando cantidad:', err);
-        this.toastr.error(this.getErrorMessage(err, 'No se pudo actualizar la cantidad'));
-      }
+    const tableId = this.selectedTable.id;
+    const key = this.itemKey(item);
+
+    item.quantity--;
+    if (item.quantity <= 0) {
+      this.selectedOrder.items = this.selectedOrder.items.filter((i: any) => i !== item);
+    }
+    this.markTableOccupied();
+    this.cdRef.detectChanges();
+
+    this.enqueueOp(tableId, () => {
+      // Se busca el ítem real en el último estado del servidor
+      // (puede ser uno recién creado que todavía no tenía id).
+      const server = this.findPlainItem(this.lastServerOrder, key)
+        || (item.id ? item : null);
+      if (!server?.id) return null;
+
+      return this.http.put<any>(
+        `${API_URL}/tables/items/${server.id}/quantity?quantity=${server.quantity - 1}`,
+        {},
+        { headers: this.getHeaders() }
+      );
     });
   }
 
-  removeItem(itemId: number) {
-    this.http.delete(
-      `${API_URL}/tables/items/${itemId}`,
-      { headers: this.getHeaders() }
-    ).subscribe({
-      next: () => {
-        if (this.selectedTable) {
-          this.refreshCurrentOrder();
-        }
-        this.loadTables();
-        this.cdRef.detectChanges();
-      },
-      error: (err) => {
-        console.error('Error eliminando item:', err);
-        this.toastr.error(this.getErrorMessage(err, 'No se pudo eliminar el producto'));
-      }
+  updateItemQuantity(item: any, quantity: number) {
+    if (!this.selectedTable) return;
+    const tableId = this.selectedTable.id;
+
+    this.enqueueOp(tableId, () =>
+      this.http.put<any>(
+        `${API_URL}/tables/items/${item.id}/quantity?quantity=${quantity}`,
+        {},
+        { headers: this.getHeaders() }
+      )
+    );
+  }
+
+  removeItem(item: any) {
+    if (!this.selectedTable) return;
+
+    const tableId = this.selectedTable.id;
+    const key = this.itemKey(item);
+    const linked = !!item.linkedGroupId;
+
+    this.selectedOrder.items = this.selectedOrder.items.filter((i: any) => i !== item);
+    this.markTableOccupied();
+    this.cdRef.detectChanges();
+
+    this.enqueueOp(tableId, () => {
+      const id = linked
+        ? item.id
+        : (this.findPlainItem(this.lastServerOrder, key)?.id ?? item.id);
+      if (!id) return null;
+
+      return this.http.delete(
+        `${API_URL}/tables/items/${id}`,
+        { headers: this.getHeaders() }
+      ).pipe(
+        // El DELETE no devuelve el pedido: se actualiza la copia local
+        map(() => {
+          if (this.lastServerOrder) {
+            this.lastServerOrder = {
+              ...this.lastServerOrder,
+              items: (this.lastServerOrder.items || []).filter((i: any) => i.id !== id)
+            };
+          }
+          return null;
+        })
+      );
     });
   }
 
@@ -379,6 +533,15 @@ export class Tables implements OnInit {
   // NUEVO: dividir un ítem (ej. unas papas) entre varias mesas, con
   // montos iguales o desiguales.
   openSplitModal(item: any) {
+    // Un ítem recién agregado todavía no tiene id: se espera a que se guarde
+    if (this.pendingOps > 0 || !item.id) {
+      const key = this.itemKey(item);
+      this.whenIdle(() => {
+        const saved = this.findPlainItem(this.selectedOrder, key);
+        if (saved?.id) this.openSplitModal(saved);
+      });
+      return;
+    }
     if (!this.selectedTable) return;
 
     this.splittingItem = item;
@@ -461,6 +624,12 @@ export class Tables implements OnInit {
   confirmSplit() {
     if (!this.splittingItem) return;
 
+    // Primero se terminan de guardar los consumos recién cargados
+    if (this.pendingOps > 0) {
+      this.whenIdle(() => this.confirmSplit());
+      return;
+    }
+
     const selected = this.getSplitSelectedShares();
 
     if (selected.length < 2) {
@@ -530,6 +699,12 @@ export class Tables implements OnInit {
   registerPartialPayment() {
     if (!this.selectedTable) return;
 
+    // Primero se terminan de guardar los consumos recién cargados
+    if (this.pendingOps > 0) {
+      this.whenIdle(() => this.registerPartialPayment());
+      return;
+    }
+
     if (!this.partialPaymentAmount || this.partialPaymentAmount <= 0) {
       this.toastr.warning('Ingrese un monto válido');
       return;
@@ -561,7 +736,7 @@ export class Tables implements OnInit {
     ).subscribe({
       next: (res) => {
         this.registeringPartialPayment = false;
-        this.selectedOrder = res;
+        this.setOrderFromServer(res);
         this.partialPaymentAmount = null;
         this.partialPaymentMethod = 'CASH';
         this.partialPaymentCustomerId = null;
@@ -654,6 +829,12 @@ export class Tables implements OnInit {
 
   closeTable() {
     if (!this.selectedTable) return;
+
+    // Primero se terminan de guardar los consumos recién cargados
+    if (this.pendingOps > 0) {
+      this.whenIdle(() => this.closeTable());
+      return;
+    }
 
     if (!this.selectedOrder?.items?.length) {
       this.toastr.warning('La mesa no tiene productos cargados');

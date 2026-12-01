@@ -238,6 +238,11 @@ option {
   box-shadow: 0 4px 20px rgba(99, 102, 241, 0.12);
 }
 
+.product-row.no-stock .p-stock {
+  color: var(--rose);
+  font-weight: 600;
+}
+
 .product-row.disabled {
   opacity: 0.3;
   pointer-events: none;
@@ -569,7 +574,7 @@ option {
 
 .payment-row {
   display: grid;
-  grid-template-columns: 1fr 110px 36px;
+  grid-template-columns: 1fr 110px 48px 36px;
   gap: 8px;
   align-items: center;
 }
@@ -940,10 +945,30 @@ option {
   }
 
   .payment-row {
-    grid-template-columns: 1fr 90px 34px;
+    grid-template-columns: 1fr 90px 44px 34px;
   }
 
   .total {
     font-size: 26px;
   }
+}
+/* ── Autocompletar monto ── */
+.payment-row input.auto-amount {
+  border-color: rgba(99, 102, 241, 0.45);
+  background: rgba(99, 102, 241, 0.06);
+}
+
+.payment-row button.fill-btn {
+  width: 48px;
+  background: rgba(99, 102, 241, 0.12);
+  color: var(--indigo);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.payment-row button.fill-btn:hover,
+.payment-row button.fill-btn.active {
+  background: var(--indigo);
+  color: white;
 }
