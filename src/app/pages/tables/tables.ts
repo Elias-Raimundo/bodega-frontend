@@ -1,4 +1,4 @@
-import { Component, OnInit, ChangeDetectorRef } from '@angular/core';
+import { Component, OnInit, DoCheck, ChangeDetectorRef } from '@angular/core';
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
@@ -17,7 +17,7 @@ const API_URL = 'https://bodega-backend-9c4f.onrender.com';
   templateUrl: './tables.html',
   styleUrl: './tables.css'
 })
-export class Tables implements OnInit {
+export class Tables implements OnInit, DoCheck {
 
   tables: any[] = [];
   products: any[] = [];
@@ -37,10 +37,13 @@ export class Tables implements OnInit {
   partialPaymentMethod = 'CASH';
   partialPaymentCustomerId: number | null = null;
 
-  payments = [
+  // `auto: true` => el monto se completa solo con el saldo pendiente.
+  // Solo un pago puede estar en modo auto a la vez.
+  payments: { method: string; amount: number; auto?: boolean }[] = [
     {
       method: 'CASH',
-      amount: 0
+      amount: 0,
+      auto: true
     }
   ];
 
@@ -70,6 +73,42 @@ export class Tables implements OnInit {
     private productsService: ProductsService,
     private preparedProductsService: PreparedProductsService
   ) {}
+
+  // El saldo de la mesa cambia por muchos lados (consumos, descuento,
+  // pagos parciales), así que el pago automático se recalcula en cada
+  // ciclo de pantalla. Es una cuenta chica, no pesa.
+  ngDoCheck() {
+    this.syncAutoPayment();
+  }
+
+  private syncAutoPayment() {
+    const auto = this.payments.find(p => p.auto);
+    if (!auto || !this.selectedOrder) return;
+
+    const others = this.payments
+      .filter(p => p !== auto)
+      .reduce((acc, p) => acc + (Number(p.amount) || 0), 0);
+
+    const value = Math.max(Math.round((this.getRemainingBalance() - others) * 100) / 100, 0);
+    if (Number(auto.amount) !== value) auto.amount = value;
+  }
+
+  // El usuario escribió un monto a mano: ese pago deja de autocompletarse.
+  onPaymentAmountChange(payment: any) {
+    payment.auto = false;
+  }
+
+  // Botón "Todo": este pago se completa con lo que falta.
+  fillRemaining(payment: any) {
+    this.payments.forEach(p => p.auto = false);
+    payment.auto = true;
+    this.syncAutoPayment();
+  }
+
+  // Botón "Todo" del pago parcial: completa con el saldo pendiente.
+  fillPartialRemaining() {
+    this.partialPaymentAmount = this.getRemainingBalance();
+  }
 
   ngOnInit() {
     this.loadTables();
@@ -798,9 +837,12 @@ export class Tables implements OnInit {
   }
 
   addPayment() {
+    // El pago nuevo toma lo que falta; los anteriores quedan fijos.
+    this.payments.forEach(p => p.auto = false);
     this.payments.push({
       method: 'TRANSFER',
-      amount: 0
+      amount: 0,
+      auto: true
     });
 
     this.cdRef.detectChanges();
@@ -810,6 +852,10 @@ export class Tables implements OnInit {
     if (this.payments.length === 1) return;
 
     this.payments.splice(index, 1);
+
+    if (this.payments.length === 1) {
+      this.payments[0].auto = true;
+    }
 
     this.cdRef.detectChanges();
   }
@@ -862,7 +908,10 @@ export class Tables implements OnInit {
     this.http.post(
       `${API_URL}/tables/${this.selectedTable.id}/close`,
       {
-        payments: this.payments,
+        payments: this.payments.map(p => ({
+          method: p.method,
+          amount: Number(p.amount)
+        })),
         discount: Number(this.discount) || 0,
         customerId: this.selectedCustomerId || null
       },
@@ -883,7 +932,8 @@ export class Tables implements OnInit {
         this.payments = [
           {
             method: 'CASH',
-            amount: 0
+            amount: 0,
+            auto: true
           }
         ];
         this.productsService.invalidateCache();
@@ -934,7 +984,8 @@ export class Tables implements OnInit {
     this.payments = [
       {
         method: 'CASH',
-        amount: 0
+        amount: 0,
+        auto: true
       }
     ];
 

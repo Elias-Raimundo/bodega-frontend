@@ -730,7 +730,7 @@
 
 .payment-row {
   display: grid;
-  grid-template-columns: 1fr 110px 36px;
+  grid-template-columns: 1fr 110px 48px 36px;
   gap: 8px;
   align-items: center;
 }
@@ -1179,7 +1179,7 @@
   }
 
   .payment-row {
-    grid-template-columns: 1fr 80px 32px;
+    grid-template-columns: 1fr 80px 44px 32px;
   }
 }
 /* ── DIVIDIR ÍTEM ENTRE MESAS ── */
@@ -1304,4 +1304,37 @@
 
 .split-sum-row.mismatch {
   color: var(--rose);
+}
+/* ── Autocompletar monto ── */
+.payment-row input.auto-amount {
+  border-color: rgba(99, 102, 241, 0.45);
+  background: rgba(99, 102, 241, 0.06);
+}
+
+.payment-row button.fill-btn {
+  width: 48px;
+  background: rgba(99, 102, 241, 0.12);
+  color: var(--indigo);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.payment-row button.fill-btn:hover,
+.payment-row button.fill-btn.active {
+  background: var(--indigo);
+  color: white;
+}
+
+.partial-payment-row button.partial-fill-btn {
+  padding: 0 12px;
+  background: rgba(99, 102, 241, 0.12);
+  color: var(--indigo, #6366f1);
+  font-weight: 600;
+}
+
+.partial-payment-row button.partial-fill-btn:hover {
+  background: var(--indigo, #6366f1);
+  color: white;
+  box-shadow: none;
 }

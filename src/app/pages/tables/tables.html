@@ -325,8 +325,18 @@
                 type="number"
                 min="0"
                 [(ngModel)]="partialPaymentAmount"
+                (focus)="$any($event.target).select()"
                 placeholder="Monto a pagar"
               />
+
+              <button
+                type="button"
+                class="partial-fill-btn"
+                (click)="fillPartialRemaining()"
+                title="Completar con el saldo pendiente"
+              >
+                Todo
+              </button>
 
               <button
                 (click)="registerPartialPayment()"
@@ -385,8 +395,21 @@
                 type="number"
                 min="0"
                 [(ngModel)]="payment.amount"
+                (ngModelChange)="onPaymentAmountChange(payment)"
+                (focus)="$any($event.target).select()"
+                [class.auto-amount]="payment.auto"
                 placeholder="Monto"
               />
+
+              <button
+                type="button"
+                class="fill-btn"
+                [class.active]="payment.auto"
+                (click)="fillRemaining(payment)"
+                [title]="payments.length === 1 ? 'Paga todo el saldo' : 'Completar con lo que falta'"
+              >
+                Todo
+              </button>
 
               <button (click)="removePayment(i)">
                 ✕
